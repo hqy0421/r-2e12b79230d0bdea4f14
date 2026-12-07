@@ -41,9 +41,23 @@ class Desk(ttk.Frame):
         if "clam" in style.theme_names():
             style.theme_use("clam")
         style.configure("Heading.TLabel", font=("TkDefaultFont", 12, "bold"), foreground=INK)
+        style.configure("Treeview", rowheight=18)
+
+        # Pack the bottom status strip first (side="bottom") so a rejection
+        # message always keeps its natural height; the top bar and the
+        # expanding viewport are packed afterwards and share the remainder.
+        self.status_bar = ttk.Frame(self)
+        self.status_bar.pack(side="bottom", fill="x")
+        ttk.Separator(self.status_bar).pack(fill="x", pady=(10, 5))
+        self.status_label = ttk.Label(self.status_bar, textvariable=self.status,
+                                      wraplength=1080)
+        self.status_label.pack(fill="x", anchor="w")
+        self.status_bar.bind(
+            "<Configure>",
+            lambda event: self.status_label.configure(wraplength=max(240, event.width - 4)))
 
         bar = ttk.Frame(self)
-        bar.pack(fill="x", pady=(0, 10))
+        bar.pack(fill="x", pady=(0, 8))
         for title, action in (("Open project…", self.open_dialog),
                               ("Save project", self.save_dialog),
                               ("Save as…", lambda: self.save_dialog(save_as=True)),
@@ -73,7 +87,7 @@ class Desk(ttk.Frame):
         self.point_box = self.combo(panel, self.point_changed, self.point)
         ttk.Label(panel, textvariable=self.point_label).pack(anchor="w", pady=(4, 0))
         coords = ttk.Frame(panel)
-        coords.pack(fill="x", pady=4)
+        coords.pack(fill="x", pady=(2, 4))
         self.x_entry = ttk.Entry(coords, width=9, textvariable=self.dx)
         self.y_entry = ttk.Entry(coords, width=9, textvariable=self.dy)
         self.x_entry.pack(side="left", padx=(0, 4))
@@ -81,40 +95,57 @@ class Desk(ttk.Frame):
         self.point_button = ttk.Button(coords, text="Apply", command=self.apply_point)
         self.point_button.pack(side="left", padx=4)
 
-        ttk.Separator(panel).pack(fill="x", pady=10)
+        ttk.Separator(panel).pack(fill="x", pady=(8, 6))
         ttk.Label(panel, text="Seam walk", style="Heading.TLabel").pack(anchor="w")
         self.match_box = self.combo(panel, self.match_changed)
-        ttk.Label(panel, text="First edge / Second edge").pack(anchor="w")
-        self.left_box = self.combo(panel)
-        self.right_box = self.combo(panel)
+        ttk.Label(panel, text="First side · 1–3 connected edges").pack(anchor="w", pady=(2, 0))
+        self.left_list = self.edge_list(panel)
+        ttk.Label(panel, text="Second side · 1–3 connected edges").pack(anchor="w", pady=(2, 0))
+        self.right_list = self.edge_list(panel)
+        ttk.Label(panel,
+                  text="Up to 3 connected edges per side.\n"
+                       "A disconnected pick is rejected and keeps the pair.",
+                  wraplength=310, foreground="#5a6b78",
+                  font=("TkDefaultFont", 8), justify="left").pack(anchor="w", pady=(2, 0))
         opts = ttk.Frame(panel)
-        opts.pack(fill="x", pady=4)
-        ttk.Checkbutton(opts, text="Reverse second edge", variable=self.reverse).pack(side="left")
+        opts.pack(fill="x", pady=(3, 3))
+        ttk.Checkbutton(opts, text="Reverse second side", variable=self.reverse).pack(side="left")
         ttk.Entry(opts, width=5, textvariable=self.tolerance).pack(side="left", padx=(4, 2))
         ttk.Label(opts, text="mm").pack(side="left")
         self.pair_button = ttk.Button(panel, text="Apply pairing", command=self.apply_match)
         self.pair_button.pack(anchor="w")
-        ttk.Label(panel, textvariable=self.walk_label, wraplength=300).pack(anchor="w", pady=(6, 0))
-        self.stations = ttk.Treeview(panel, columns=("left", "right", "delta"), height=5)
+        ttk.Label(panel, textvariable=self.walk_label, wraplength=300).pack(anchor="w", pady=(3, 0))
+        self.stations = ttk.Treeview(panel, columns=("left", "right", "delta"), height=3)
         self.stations.heading("#0", text="Notch")
         self.stations.column("#0", width=96, minwidth=60)
         for key, title in (("left", "First"), ("right", "Second"), ("delta", "Δ mm")):
             self.stations.heading(key, text=title)
             self.stations.column(key, width=60, anchor="e")
-        self.stations.pack(fill="x", pady=(5, 0))
+        self.stations.pack(fill="x", pady=(3, 0))
         self.slider = ttk.Scale(panel, variable=self.distance, from_=0, to=1, command=self.walk_cursor)
-        self.slider.pack(fill="x", pady=(8, 0))
+        self.slider.pack(fill="x", pady=(4, 0))
         self.cursor_label = ttk.Label(panel)
         self.cursor_label.pack(anchor="w")
-        ttk.Separator(self).pack(fill="x", pady=(10, 5))
-        ttk.Label(self, textvariable=self.status, wraplength=950).pack(fill="x", anchor="w")
 
     def combo(self, parent, callback=None, variable=None):
         box = ttk.Combobox(parent, state="readonly", textvariable=variable, width=31)
-        box.pack(fill="x", pady=(2, 3))
+        box.pack(fill="x", pady=(2, 2))
         if callback:
             box.bind("<<ComboboxSelected>>", callback)
         return box
+
+    def edge_list(self, parent):
+        """Multi-select list of every authored edge for one pairing side."""
+        frame = ttk.Frame(parent)
+        frame.pack(fill="x", pady=(1, 2))
+        listbox = tk.Listbox(frame, height=3, selectmode=tk.EXTENDED,
+                             exportselection=False, activestyle="dotbox",
+                             font=("TkDefaultFont", 9), relief="solid", borderwidth=1)
+        scrollbar = ttk.Scrollbar(frame, orient="vertical", command=listbox.yview)
+        listbox.configure(yscrollcommand=scrollbar.set)
+        listbox.pack(side="left", fill="x", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        return listbox
 
     def reset_project(self):
         self.size_box["values"] = self.project.sizes
@@ -124,10 +155,38 @@ class Desk(ttk.Frame):
         self.piece_box.current(0)
         self.bindings = tuple(model.Side(piece.id, edge.id)
                               for piece in self.project.pieces.values() for edge in piece.edges)
-        for box in (self.left_box, self.right_box):
-            box["values"] = [f"{side.piece} / {side.edge}" for side in self.bindings]
+        labels = [f"{side.piece} / {side.edge}" for side in self.bindings]
+        for listbox in (self.left_list, self.right_list):
+            listbox.delete(0, "end")
+            for label in labels:
+                listbox.insert("end", label)
         self.refresh_matches()
         self.piece_changed()
+
+    def select_side_in_list(self, listbox, side):
+        wanted = {(side.piece, edge_id) for edge_id in side.edges}
+        listbox.selection_clear(0, "end")
+        first = None
+        for index, binding in enumerate(self.bindings):
+            if (binding.piece, binding.edge) in wanted:
+                listbox.selection_set(index)
+                if first is None:
+                    first = index
+        if first is not None:
+            listbox.see(first)
+
+    def side_from_list(self, listbox):
+        indices = list(listbox.curselection())
+        if not indices:
+            return None
+        if len(indices) > model.MAX_SIDE_EDGES:
+            raise ValueError(
+                f"Each side may select at most {model.MAX_SIDE_EDGES} connected edges")
+        chosen = [self.bindings[index] for index in indices]
+        piece_id = chosen[0].piece
+        if any(binding.piece != piece_id for binding in chosen):
+            raise ValueError("All edges of one side must belong to the same piece")
+        return model.Side(piece_id, [binding.edge for binding in chosen])
 
     def refresh_matches(self, select=0):
         self.match_box["values"] = [row.name + " · " + row.id for row in self.project.matches] + ["New pairing…"]
@@ -175,38 +234,55 @@ class Desk(ttk.Frame):
 
     def match_changed(self, event=None):
         row = self.selected_match()
-        left = self.bindings.index(row.left) if row else 0
-        right = self.bindings.index(row.right) if row else next(
-            (index for index, side in enumerate(self.bindings) if side.piece != self.bindings[0].piece), 0)
-        self.left_box.current(left)
-        self.right_box.current(right)
-        self.reverse.set(row.reverse if row else False)
-        self.tolerance.set(str(row.tolerance if row else 1))
+        if row:
+            self.select_side_in_list(self.left_list, row.left)
+            self.select_side_in_list(self.right_list, row.right)
+            self.reverse.set(row.reverse)
+            self.tolerance.set(str(row.tolerance))
+        else:
+            self.left_list.selection_clear(0, "end")
+            self.right_list.selection_clear(0, "end")
+            if self.bindings:
+                self.left_list.selection_set(0)
+                first_other = next((index for index, side in enumerate(self.bindings)
+                                    if side.piece != self.bindings[0].piece), 0)
+                self.right_list.selection_set(first_other)
+            self.reverse.set(False)
+            self.tolerance.set("1")
         self.distance.set(0)
         self.refresh_walk()
 
     def apply_match(self):
         try:
             row = self.selected_match()
-            left = self.bindings[self.left_box.current()]
-            right = self.bindings[self.right_box.current()]
+            left = self.side_from_list(self.left_list)
+            right = self.side_from_list(self.right_list)
+            if left is None or right is None:
+                raise ValueError("Select one to three connected edges for each side")
             if row is None:
                 counter = 1
                 ids = {entry.id for entry in self.project.matches}
                 while f"pair-{counter}" in ids:
                     counter += 1
-                key, name = f"pair-{counter}", f"{left.edge} to {right.edge}"
+                key, name = f"pair-{counter}", (
+                    f"{'-'.join(left.edges)} to {'-'.join(right.edges)}")
             else:
                 key, name = row.id, row.name
-            row = model.Match(key, name, left, right, self.reverse.get(), float(self.tolerance.get()))
-            revised = self.project.edit_match(row)
+            entry = model.Match(key, name, left, right,
+                                bool(self.reverse.get()), float(self.tolerance.get()))
+            revised = self.project.edit_match(entry)
         except ValueError as exc:
-            self.status.set(str(exc))
+            # Reject the attempted change: reload the form from the retained
+            # pairing and leave the project's match tuple untouched.
+            self.match_changed()
+            self.status.set(f"Pairing rejected · {exc} · original pairing kept")
             return
         self.project = revised
         self.dirty = True
         self.proof = patterns.prepare(self.project, self.size_box.get())
-        self.refresh_matches(len(self.project.matches) - 1)
+        selected_index = next(index for index, entry in enumerate(self.project.matches)
+                              if entry.id == key)
+        self.refresh_matches(selected_index)
 
     def refresh_walk(self):
         if not self.proof or self.proof.project is not self.project:
@@ -284,10 +360,12 @@ class Desk(ttk.Frame):
         if row and row.id in self.proof.walks:
             pair_points = walking.walk_positions(row, self.proof.pieces, self.distance.get())
             for index, (side, point) in enumerate(zip((row.left, row.right), pair_points)):
-                trace = self.proof.pieces[side.piece].traces[side.edge]
-                points = trace.points[::-1] if index == 1 and row.reverse else trace.points
+                piece = self.proof.pieces[side.piece]
+                points = walking.chain_points(
+                    piece, side, reverse=(index == 1 and row.reverse))
                 if len(points) > 1:
-                    canvas.create_line(*coords(side.piece, points), fill=PAIR[index], width=2, arrow="last")
+                    canvas.create_line(*coords(side.piece, points), fill=PAIR[index],
+                                       width=2, arrow="last")
                 x, y = xy(side.piece, point)
                 canvas.create_oval(x - 5, y - 5, x + 5, y + 5, outline=PAIR[index], fill="white", width=2)
 

@@ -33,10 +33,54 @@ class Piece:
     allowance: float
 
 
-@dataclass(frozen=True)
+MAX_SIDE_EDGES = 3
+
+
+@dataclass(frozen=True, init=False)
 class Side:
+    """One side of a seam pairing: one edge or a chain of connected edges.
+
+    ``edges`` holds the selected edge ids in the piece ring's authored
+    direction (each edge runs from its ``start`` point to its ``end`` point);
+    ``edge`` is the first/anchor edge and mirrors ``edges[0]``.  A chain may
+    contain at most :data:`MAX_SIDE_EDGES` edges that form one continuous arc
+    of the closed edge ring; :func:`canonical_side` verifies that and rotates
+    the selection into ring order.  The pairing's ``reverse`` flag then
+    decides whether the second side is sewn from the opposite end of its
+    chain.
+
+    Construction accepts the historical single-edge form ``Side(piece,
+    edge_id)`` as well as ``Side(piece, (edge_id, ...))`` and the keyword
+    forms ``edge=``, ``edges=`` (plus ``chain=`` / ``edge_ids=`` aliases).
+    Every form normalizes to the same immutable value, so equal chains compare
+    equal regardless of how they were built.
+    """
+
     piece: str
-    edge: str
+    edges: tuple[str, ...]
+
+    def __init__(self, piece: str, edges=None, *, edge=None,
+                 chain=None, edge_ids=None):
+        spec = next((value for value in (edges, chain, edge_ids)
+                     if value is not None), None)
+        if spec is None:
+            spec = edge
+        if spec is None:
+            raise ValueError("A side needs an edge or a chain of edges")
+        chain_edges = (spec,) if isinstance(spec, str) else tuple(spec)
+        chain_edges = tuple(label(item) for item in chain_edges)
+        object.__setattr__(self, "piece", label(piece))
+        object.__setattr__(self, "edges", chain_edges)
+
+    @property
+    def edge(self) -> str:
+        """The first edge of the chain (the only edge for legacy sides)."""
+        return self.edges[0]
+
+    @property
+    def chain(self) -> tuple[str, ...]:
+        """Alias for the ordered edge chain."""
+        return self.edges
 
 
 @dataclass(frozen=True)
@@ -78,9 +122,16 @@ class Project:
         }})
 
     def edit_match(self, entry: Match) -> "Project":
-        validate_match(entry, self.pieces)
-        rows = tuple(row for row in self.matches if row.id != entry.id)
-        return replace(self, matches=(*rows, entry))
+        # Validation and chain canonicalization happen before the stored
+        # match tuple is touched, so a rejected change leaves the original
+        # pairing exactly as it was.  Existing ids keep their list position;
+        # a genuinely new pairing is appended.
+        entry = validate_match(entry, self.pieces)
+        if any(row.id == entry.id for row in self.matches):
+            rows = tuple(entry if row.id == entry.id else row for row in self.matches)
+        else:
+            rows = (*self.matches, entry)
+        return replace(self, matches=rows)
 
 
 def number(value, label, low=-1_000_000, high=1_000_000):
@@ -127,7 +178,7 @@ def read_piece(raw):
         ):
             raise ValueError("An edge refers to an unknown point")
     notches = tuple(Notch(label(item["name"]), label(item["edge"]),
-                          number(item["fraction"], "notch fraction", 0.0001, 0.9999))
+                          number(item["fraction"], "notch fraction", 0.0, 1.0))
                      for item in raw.get("notches", []))
     unique([(item.edge, item.name) for item in notches])
     if any(n.edge not in edge_ids for n in notches):
@@ -136,21 +187,86 @@ def read_piece(raw):
                  number(raw["allowance"], "allowance", 0, 60))
 
 
-def validate_match(entry, pieces):
+def canonical_side(side: Side, pieces: dict[str, Piece]) -> Side:
+    """Validate a side against its piece ring and return ring-ordered edges.
+
+    The selection must name one to :data:`MAX_SIDE_EDGES` distinct edges of
+    the same piece that form a single directed contiguous arc of the closed
+    ring (``edge[i].end == edge[i + 1].start``, including the wrap from the
+    last ring edge back to the first).  The returned :class:`Side` is rotated
+    into that authored sewing order so length accumulation always crosses the
+    corners continuously.
+    """
+    piece = pieces.get(side.piece)
+    if piece is None:
+        raise ValueError(f"Unknown match side {side.piece}/{side.edge}")
+    by_id = {edge.id: edge for edge in piece.edges}
+    missing = next((edge_id for edge_id in side.edges if edge_id not in by_id), None)
+    if missing is not None:
+        raise ValueError(f"Unknown match side {side.piece}/{missing}")
+    if len(side.edges) > MAX_SIDE_EDGES:
+        raise ValueError(
+            f"A side may chain at most {MAX_SIDE_EDGES} connected edges")
+    ring_next = {
+        edge.id: piece.edges[(index + 1) % len(piece.edges)].id
+        for index, edge in enumerate(piece.edges)
+    }
+    # Candidate arc starts in the piece's authored ring-list order.  A proper
+    # arc has exactly one start whose k-step walk is the whole selection; a
+    # full ring selection accepts its natural first edge.
+    starts = [edge.id for edge in piece.edges if edge.id in set(side.edges)]
+    wanted = set(side.edges)
+    for start in starts:
+        order, current = [], start
+        for _ in range(len(side.edges)):
+            order.append(current)
+            current = ring_next[current]
+        if len(set(order)) == len(order) and set(order) == wanted:
+            return Side(side.piece, tuple(order))
+    joined = ", ".join(side.edges)
+    raise ValueError(
+        f"Edges {joined} on {side.piece} are not one connected chain: "
+        "select consecutive edges around the piece ring")
+
+
+def validate_match(entry: Match, pieces: dict[str, Piece]) -> Match:
     if entry.left.piece == entry.right.piece:
         raise ValueError("Choose edges on different pieces")
-    for side in (entry.left, entry.right):
-        if side.piece not in pieces or not any(
-            edge.id == side.edge for edge in pieces[side.piece].edges
-        ):
-            raise ValueError(f"Unknown match side {side.piece}/{side.edge}")
+    left = canonical_side(entry.left, pieces)
+    right = canonical_side(entry.right, pieces)
     if type(entry.reverse) is not bool:
         raise ValueError("Match direction must be a boolean")
     number(entry.tolerance, "tolerance", 0, 100)
+    return replace(entry, left=left, right=right)
+
+
+def read_side(raw) -> Side:
+    """Decode a side row: legacy ``[piece, edge]`` or chained
+    ``[piece, [edge, ...]]`` (plus object forms for forward compatibility)."""
+    if isinstance(raw, dict):
+        piece = raw.get("piece")
+        if "edges" in raw:
+            edges = raw["edges"]
+        elif "edge" in raw:
+            edges = raw["edge"]
+        else:
+            raise ValueError("Invalid match side")
+        return Side(label(piece), edges)
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        raise ValueError("Invalid match side")
+    piece = label(raw[0])
+    spec = raw[1]
+    if isinstance(spec, str):
+        return Side(piece, spec)
+    if isinstance(spec, (list, tuple)) and spec and all(
+        isinstance(item, str) for item in spec
+    ):
+        return Side(piece, tuple(spec))
+    raise ValueError("Invalid match side edges")
 
 
 def decode(raw):
-    if type(raw["version"]) is not int or raw["version"] != 1:
+    if type(raw["version"]) is not int or raw["version"] not in (1, 2):
         raise ValueError("Unsupported SeamGrade document version")
     sizes = tuple(unique([label(size) for size in raw["sizes"]]))
     base = label(raw["base"])
@@ -170,14 +286,13 @@ def decode(raw):
             if key not in pieces or not points.keys() <= pieces[key].points.keys():
                 raise ValueError("Delta refers to an unknown piece or point")
             deltas[size][key] = {k: vector(v, "delta") for k, v in points.items()}
-    matches = tuple(
+    raw_matches = tuple(
         Match(label(row["id"]), label(row["name"]),
-              Side(*map(label, row["left"])), Side(*map(label, row["right"])),
+              read_side(row["left"]), read_side(row["right"]),
               row["reverse"], row["tolerance"]) for row in raw.get("matches", [])
     )
-    unique([item.id for item in matches])
-    for item in matches:
-        validate_match(item, pieces)
+    unique([item.id for item in raw_matches])
+    matches = tuple(validate_match(item, pieces) for item in raw_matches)
     return Project(label(raw["name"]), base, sizes, pieces, deltas, matches)
 
 
@@ -200,8 +315,15 @@ def encode(project: Project):
         pieces.append({"id": piece.id, "name": piece.name, "points": piece.points,
                        "allowance": piece.allowance, "edges": edges,
                        "notches": [vars(item) for item in piece.notches]})
-    matches = [dict(id=row.id, name=row.name, left=[row.left.piece, row.left.edge],
-                    right=[row.right.piece, row.right.edge], reverse=row.reverse,
+    def side_row(side):
+        # Keep the legacy two-element form for a single edge so ordinary
+        # projects stay byte-shaped-compatible; chains use an edge-id list.
+        if len(side.edges) == 1:
+            return [side.piece, side.edges[0]]
+        return [side.piece, list(side.edges)]
+
+    matches = [dict(id=row.id, name=row.name, left=side_row(row.left),
+                    right=side_row(row.right), reverse=row.reverse,
                     tolerance=row.tolerance) for row in project.matches]
     return dict(version=1, name=project.name, base=project.base, sizes=project.sizes,
                 pieces=pieces, deltas=project.deltas, matches=matches)
